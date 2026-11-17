@@ -11,7 +11,10 @@ import { uploadReceipt } from "../middleware/upload.js";
 import { uploadReceiptBuffer } from "../services/cloudinary.js";
 import { sendOrderPlacedEmails } from "../services/mail.js";
 import { toOrderView } from "../types/order.js";
-import { assertStockAvailable } from "../services/inventory.js";
+import {
+  assertStockAvailable,
+  decrementStockForPaidOrder,
+} from "../services/inventory.js";
 import { shippingFeeFor, SHIPPING_METHOD_IDS } from "../services/shippingFees.js";
 import {
   listUnitPrice,
@@ -212,6 +215,10 @@ router.post(
     });
 
     const view = toOrderView(order);
+    // Bank transfer with receipt: treat as purchased and reduce stock now.
+    void decrementStockForPaidOrder(order.items).catch((err) =>
+      console.error("stock decrement failed", err)
+    );
     void sendOrderPlacedEmails(view).catch((err) => console.error("order email failed", err));
 
     res.status(201).json({ order: view });

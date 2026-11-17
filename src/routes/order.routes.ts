@@ -190,7 +190,13 @@ router.patch(
       },
     });
 
-    if (status === "paid" && previous !== "paid") {
+    // Paystack: stock drops when marked paid.
+    // Bank transfer: stock already dropped when the order was placed with a receipt.
+    if (
+      status === "paid" &&
+      previous !== "paid" &&
+      previous !== "pending_verification"
+    ) {
       void decrementStockForPaidOrder(order.items).catch((err) =>
         console.error("stock decrement failed", err)
       );

@@ -5,6 +5,7 @@ import { env } from "../config/env.js";
 import { getStoreSettings } from "./settings.js";
 import { shippingLabel } from "./shippingFees.js";
 import type { OrderItem, OrderView, SettingsView } from "../types/order.js";
+import { colorDisplayName } from "../utils/colorNames.js";
 
 /** Brand colors (match admin + invoice). */
 const BRAND = {
@@ -151,7 +152,9 @@ function itemMeta(item: OrderItem): string {
     const label = looksLikeSizeLabel(item.size) ? "Size" : "Option";
     bits.push(`${label}: ${escapeHtml(item.size.trim())}`);
   }
-  if (item.color?.trim()) bits.push(`Color: ${escapeHtml(item.color.trim())}`);
+  if (item.color?.trim()) {
+    bits.push(`Color: ${escapeHtml(colorDisplayName(item.color))}`);
+  }
   return bits.join(" · ");
 }
 

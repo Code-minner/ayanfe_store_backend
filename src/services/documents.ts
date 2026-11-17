@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { OrderItem, OrderView, SettingsView } from "../types/order.js";
+import { colorDisplayName } from "../utils/colorNames.js";
 import { shippingLabel, STOCKPILE_DISCLAIMER } from "./shippingFees.js";
 
 const DEFAULT_STORE_NAME = "Ayanfe T.T.O Gracious";
@@ -74,7 +75,8 @@ function looksLikeSizeLabel(value: string) {
 
 function productCell(item: OrderItem) {
   const option = item.size?.trim() || "";
-  const titleBits = [item.color, option].filter(Boolean) as string[];
+  const colorName = item.color?.trim() ? colorDisplayName(item.color) : "";
+  const titleBits = [colorName, option].filter(Boolean) as string[];
   const titleSuffix = titleBits.length ? ` - ${titleBits.join(", ")}` : "";
   const lines: string[] = [
     `<div class="pname">${escapeHtml(item.name)}${escapeHtml(titleSuffix)}</div>`,
@@ -86,8 +88,8 @@ function productCell(item: OrderItem) {
     const label = looksLikeSizeLabel(option) ? "Size" : "Option";
     lines.push(`<div class="psub">${label}: ${escapeHtml(option)}</div>`);
   }
-  if (item.color?.trim()) {
-    lines.push(`<div class="psub">Color: ${escapeHtml(item.color.trim())}</div>`);
+  if (colorName) {
+    lines.push(`<div class="psub">Color: ${escapeHtml(colorName)}</div>`);
   }
   return lines.join("");
 }
@@ -193,7 +195,13 @@ function waybillPage(order: OrderView, settings: SettingsView) {
   const store = storeIdentity(settings);
   const itemSummary = order.items
     .map((i) => {
-      const bits = [i.brand, i.size, i.color].filter(Boolean).join(", ");
+      const bits = [
+        i.brand,
+        i.size,
+        i.color?.trim() ? colorDisplayName(i.color) : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
       return `${i.quantity}x ${i.name}${bits ? ` (${bits})` : ""}`;
     })
     .join(", ");

@@ -89,7 +89,9 @@ export function parseVariants(raw: unknown): PackVariant[] {
         price: v.price as number,
         stock,
         ...(maxPerOrder ? { maxPerOrder } : {}),
-        ...(colors.length ? { colors } : {}),
+        // Only attach colors when they carry real per-color stock.
+        // Legacy label-only colors must not gate or wipe size stock.
+        ...(hasStructuredColorStock && colors.length ? { colors } : {}),
       };
     });
 }
@@ -229,7 +231,7 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
   }
 }
 
-/** Decrements pack / color / base stock after payment is confirmed. */
+/** Decrements pack / color / base stock when an order is placed or paid. */
 export async function decrementStockForPaidOrder(items: unknown) {
   const orderLines = toOrderLines(items);
 
@@ -239,13 +241,12 @@ export async function decrementStockForPaidOrder(items: unknown) {
 
     const variants = parseVariants(product.variants);
     if (line.variantId && variants.length > 0) {
-      const pack = variants.find((v) => v.id === line.variantId);
       const nextVariants = variants.map((v) => {
         if (v.id !== line.variantId) return v;
         if (v.colors?.length) {
           const key = normalizeColor(line.color);
           const colors = v.colors.map((c) =>
-            normalizeColor(c.color) === key
+            key && normalizeColor(c.color) === key
               ? { ...c, stock: Math.max(0, c.stock - line.quantity) }
               : c
           );
@@ -254,8 +255,6 @@ export async function decrementStockForPaidOrder(items: unknown) {
         }
         return { ...v, stock: Math.max(0, v.stock - line.quantity) };
       });
-      // Preserve original pack identity if missing (shouldn't happen).
-      void pack;
       const stockSum = nextVariants.reduce((sum, v) => sum + v.stock, 0);
       await prisma.product.update({
         where: { id: product.id },
