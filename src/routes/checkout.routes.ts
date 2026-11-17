@@ -9,17 +9,6 @@ import { AppError } from "../utils/AppError.js";
 import { optionalAuth } from "../middleware/auth.js";
 import { uploadReceipt } from "../middleware/upload.js";
 import { uploadReceiptBuffer } from "../services/cloudinary.js";
-import { makeUniqueDocNumber } from "../services/documents.js";
-
-async function nextInvoiceNumber() {
-  return makeUniqueDocNumber(async (code) => {
-    const hit = await prisma.order.findFirst({
-      where: { invoiceNumber: code },
-      select: { id: true },
-    });
-    return Boolean(hit);
-  });
-}
 import { sendOrderPlacedEmails } from "../services/mail.js";
 import { toOrderView } from "../types/order.js";
 import { assertStockAvailable } from "../services/inventory.js";
@@ -29,6 +18,7 @@ import {
   roundMoney,
   unitPriceWithBonus,
 } from "../services/quantityBonus.js";
+import { allocateInvoiceNumber } from "../services/orderNumbers.js";
 
 const router = Router();
 
@@ -217,7 +207,7 @@ router.post(
         receiptUrl: uploaded.url,
         customerNote: parsed.data.customerNote,
         shipping: shippingPayload as Prisma.InputJsonValue,
-        invoiceNumber: await nextInvoiceNumber(),
+        invoiceNumber: await allocateInvoiceNumber(),
       },
     });
 
@@ -261,7 +251,7 @@ async function createPaystackOrder(req: Request, res: Response) {
       status: "pending",
       customerNote: body.customerNote,
       shipping: shippingPayload as Prisma.InputJsonValue,
-      invoiceNumber: await nextInvoiceNumber(),
+      invoiceNumber: await allocateInvoiceNumber(),
     },
   });
 

@@ -8,6 +8,7 @@ import { AppError } from "../utils/AppError.js";
 import { requireAuth, requireAdmin, requireStaff, isStaffRole } from "../middleware/auth.js";
 import checkoutRoutes from "./checkout.routes.js";
 import { makeDocNumber, renderPrintDocument } from "../services/documents.js";
+import { allocateInvoiceNumber } from "../services/orderNumbers.js";
 import { sendOrderStatusEmail } from "../services/mail.js";
 import { ORDER_STATUSES, toOrderView } from "../types/order.js";
 import { decrementStockForPaidOrder } from "../services/inventory.js";
@@ -99,7 +100,7 @@ router.get(
     const updated = [];
     for (const order of orders) {
       const data: { invoiceNumber?: string; waybillNumber?: string } = {};
-      if (!order.invoiceNumber) data.invoiceNumber = makeDocNumber("INV");
+      if (!order.invoiceNumber) data.invoiceNumber = await allocateInvoiceNumber();
       if (type === "waybill" && !order.waybillNumber) data.waybillNumber = makeDocNumber("WB");
       updated.push(
         Object.keys(data).length
@@ -158,7 +159,7 @@ router.get(
     if (!order.invoiceNumber) {
       order = await prisma.order.update({
         where: { id: order.id },
-        data: { invoiceNumber: makeDocNumber("INV") },
+        data: { invoiceNumber: await allocateInvoiceNumber() },
       });
     }
     const settings = await getStoreSettingsView();
@@ -181,7 +182,7 @@ router.patch(
       where: { id: existing.id },
       data: {
         status,
-        invoiceNumber: existing.invoiceNumber ?? makeDocNumber("INV"),
+        invoiceNumber: existing.invoiceNumber ?? (await allocateInvoiceNumber()),
         waybillNumber:
           status === "shipped"
             ? existing.waybillNumber ?? makeDocNumber("WB")

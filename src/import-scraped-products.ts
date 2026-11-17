@@ -132,6 +132,13 @@ const CATEGORIES = [
     heroImage: "/assets/souvenirs.png",
     icon: "/assets/Featured9.png",
   },
+  {
+    slug: "bags",
+    name: "Bags",
+    description: "Handbags, tote bags, and everyday carry.",
+    heroImage: "/assets/clothing.png",
+    icon: "/assets/Featured5.png",
+  },
 ] as const;
 
 const CATEGORY_MAP: Record<string, string> = {

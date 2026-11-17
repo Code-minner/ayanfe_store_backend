@@ -6,7 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { AppError } from "../utils/AppError.js";
 import { optionalAuth } from "../middleware/auth.js";
 import { sendOrderStatusEmail } from "../services/mail.js";
-import { makeDocNumber } from "../services/documents.js";
+import { allocateInvoiceNumber } from "../services/orderNumbers.js";
 import { toOrderView } from "../types/order.js";
 import { decrementStockForPaidOrder } from "../services/inventory.js";
 
@@ -117,7 +117,7 @@ router.get(
         ? {
             status: "paid",
             paystackReference: data.data.reference,
-            invoiceNumber: order.invoiceNumber ?? makeDocNumber("INV"),
+            invoiceNumber: order.invoiceNumber ?? (await allocateInvoiceNumber()),
           }
         : { status: "failed" },
     });

@@ -10,6 +10,14 @@ import { uploadProductImageBuffer } from "../services/cloudinary.js";
 
 const router = Router();
 
+const variantColorSchema = z.union([
+  z.string().min(1),
+  z.object({
+    color: z.string().min(1),
+    stock: z.number().int().nonnegative(),
+  }),
+]);
+
 const variantSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1),
@@ -17,8 +25,8 @@ const variantSchema = z.object({
   stock: z.number().int().nonnegative(),
   /** Cap how many of this size/option one customer can buy per order. */
   maxPerOrder: z.number().int().positive().optional(),
-  /** Colors available for this size/option only. */
-  colors: z.array(z.string().min(1)).optional(),
+  /** Colors for this size, each with its own stock. Legacy: string[]. */
+  colors: z.array(variantColorSchema).optional(),
 });
 
 const productSchema = z.object({
@@ -61,29 +69,51 @@ function normalizeVariants(
     };
   }
   const cleaned = variants.map((v) => {
-    const colors = Array.isArray(v.colors)
-      ? [
-          ...new Set(
-            v.colors
-              .map((c) => String(c || "").trim())
-              .filter(Boolean)
-          ),
-        ]
-      : [];
+    const colorEntries: { color: string; stock: number }[] = [];
+    const seen = new Set<string>();
+    if (Array.isArray(v.colors)) {
+      for (const raw of v.colors) {
+        if (typeof raw === "string") {
+          const color = raw.trim();
+          if (!color) continue;
+          const key = color.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          colorEntries.push({ color, stock: 0 });
+        } else if (raw && typeof raw === "object") {
+          const color = String(raw.color || "").trim();
+          if (!color) continue;
+          const key = color.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          colorEntries.push({
+            color,
+            stock: Math.max(0, Math.floor(Number(raw.stock) || 0)),
+          });
+        }
+      }
+    }
+    const stockFromColors = colorEntries.reduce((sum, c) => sum + c.stock, 0);
+    const stock =
+      colorEntries.length > 0 ? stockFromColors : Math.max(0, Math.floor(v.stock) || 0);
     return {
       id: v.id.trim() || v.label.toLowerCase().replace(/\s+/g, "-"),
       label: v.label.trim(),
       price: v.price,
-      stock: v.stock,
+      stock,
       ...(v.maxPerOrder && v.maxPerOrder > 0 ? { maxPerOrder: v.maxPerOrder } : {}),
-      ...(colors.length ? { colors } : {}),
+      ...(colorEntries.length ? { colors: colorEntries } : {}),
     };
   });
   const prices = cleaned.map((v) => v.price);
   const stocks = cleaned.map((v) => v.stock);
-  // Flat list for product cards / legacy clients (unique colors across sizes).
+  // Flat list for product cards (unique color values across sizes).
   const flatColors = [
-    ...new Set(cleaned.flatMap((v) => ("colors" in v && Array.isArray(v.colors) ? v.colors : []))),
+    ...new Set(
+      cleaned.flatMap((v) =>
+        Array.isArray(v.colors) ? v.colors.map((c) => c.color) : []
+      )
+    ),
   ];
   return {
     variants: cleaned,

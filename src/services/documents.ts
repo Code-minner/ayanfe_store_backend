@@ -404,7 +404,12 @@ export function renderPrintDocument(
 </html>`;
 }
 
-/** Short customer-facing order / doc code (4 chars), e.g. K7M2 */
+/** First sequential counter for customer-facing order numbers. */
+export const ORDER_NUMBER_START = 1;
+/** Pad progressive order numbers to at least this many digits (0001, 0002, ...). */
+export const ORDER_NUMBER_WIDTH = 4;
+
+/** Short random code still used for waybills. */
 export function makeDocNumber(_prefix?: string) {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
@@ -414,7 +419,44 @@ export function makeDocNumber(_prefix?: string) {
   return code;
 }
 
-/** Prefer a free 4-char code; falls back to a slightly longer code if needed. */
+/** Format a sequence index as padded decimal, e.g. 1 → 0001, 12 → 0012, 2201 → 2201. */
+export function formatOrderNumber(sequence: number) {
+  const n = Math.max(1, Math.floor(sequence));
+  return String(n).padStart(ORDER_NUMBER_WIDTH, "0");
+}
+
+/** Pure numeric invoice codes only. Ignores old random codes like K7M2. */
+function parseProgressiveOrderNumber(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const n = Number.parseInt(trimmed, 10);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+/**
+ * Next order / invoice number: 0001, 0002, 0003... then 2201, 2202, etc.
+ * Continues from the highest existing numeric invoice number.
+ */
+export async function nextInvoiceNumber(
+  exists: (code: string) => Promise<boolean>,
+  listNumeric: () => Promise<string[]>
+) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const numbers = await listNumeric();
+    let max = ORDER_NUMBER_START - 1;
+    for (const value of numbers) {
+      const n = parseProgressiveOrderNumber(value);
+      if (n !== null && n > max) max = n;
+    }
+    const candidate = formatOrderNumber(max + 1);
+    if (!(await exists(candidate))) return candidate;
+  }
+  // Race fallback: still numeric and unlikely to collide.
+  return formatOrderNumber((Date.now() % 9000) + 1000);
+}
+
+/** Prefer a free short code; falls back to a slightly longer code if needed. */
 export async function makeUniqueDocNumber(
   exists: (code: string) => Promise<boolean>,
   prefix?: string

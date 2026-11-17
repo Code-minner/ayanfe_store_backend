@@ -69,6 +69,13 @@ const categories = [
     heroImage: "/assets/souvenirs.png",
     icon: "/assets/Featured9.png",
   },
+  {
+    slug: "bags",
+    name: "Bags",
+    description: "Handbags, tote bags, and everyday carry.",
+    heroImage: "/assets/clothing.png",
+    icon: "/assets/Featured5.png",
+  },
 ];
 
 async function seed() {

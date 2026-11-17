@@ -5,11 +5,16 @@ import { AppError } from "../utils/AppError.js";
 export type OrderLineInput = {
   productId?: string;
   variantId?: string;
-  /** Color choice. Limits apply per size+color combo; stock is shared per size. */
+  /** Color choice. Stock and max limits apply per size+color when color stocks exist. */
   color?: string;
   name: string;
   quantity: number;
   price: number;
+};
+
+export type PackColorStock = {
+  color: string;
+  stock: number;
 };
 
 export type PackVariant = {
@@ -18,32 +23,73 @@ export type PackVariant = {
   price: number;
   stock: number;
   maxPerOrder?: number;
+  colors?: PackColorStock[];
 };
+
+function parseColorEntries(raw: unknown): PackColorStock[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PackColorStock[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const color = item.trim();
+      if (!color) continue;
+      const key = color.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ color, stock: 0 });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const color = String((item as { color?: unknown }).color || "").trim();
+    if (!color) continue;
+    const key = color.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const stockRaw = (item as { stock?: unknown }).stock;
+    out.push({
+      color,
+      stock: Math.max(0, Math.floor(typeof stockRaw === "number" ? stockRaw : 0)),
+    });
+  }
+  return out;
+}
 
 export function parseVariants(raw: unknown): PackVariant[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(
-      (v): v is PackVariant =>
+      (v): v is Record<string, unknown> =>
         Boolean(v) &&
         typeof v === "object" &&
-        typeof (v as PackVariant).id === "string" &&
-        typeof (v as PackVariant).label === "string" &&
-        typeof (v as PackVariant).price === "number" &&
-        typeof (v as PackVariant).stock === "number"
+        typeof (v as { id?: unknown }).id === "string" &&
+        typeof (v as { label?: unknown }).label === "string" &&
+        typeof (v as { price?: unknown }).price === "number" &&
+        typeof (v as { stock?: unknown }).stock === "number"
     )
     .map((v) => {
-      const maxRaw = (v as PackVariant).maxPerOrder;
+      const maxRaw = v.maxPerOrder;
       const maxPerOrder =
         typeof maxRaw === "number" && Number.isFinite(maxRaw) && maxRaw > 0
           ? Math.floor(maxRaw)
           : undefined;
+      const rawColors = v.colors;
+      const hasStructuredColorStock =
+        Array.isArray(rawColors) &&
+        rawColors.some((c) => c && typeof c === "object" && "stock" in c);
+      const colors = parseColorEntries(rawColors);
+      const stockFromColors = colors.reduce((sum, c) => sum + c.stock, 0);
+      // Legacy string[] colors keep the size stock. Structured color stocks sum.
+      const stock = hasStructuredColorStock
+        ? stockFromColors
+        : Math.max(0, Math.floor(v.stock as number));
       return {
-        id: v.id,
-        label: v.label,
-        price: v.price,
-        stock: Math.max(0, Math.floor(v.stock)),
+        id: v.id as string,
+        label: v.label as string,
+        price: v.price as number,
+        stock,
         ...(maxPerOrder ? { maxPerOrder } : {}),
+        ...(colors.length ? { colors } : {}),
       };
     });
 }
@@ -52,13 +98,28 @@ function normalizeColor(color?: string) {
   return (color || "").trim().toLowerCase();
 }
 
+function findColorStock(pack: PackVariant, color?: string): number | null {
+  if (!pack.colors?.length) return null;
+  const key = normalizeColor(color);
+  if (!key) return 0;
+  const hit = pack.colors.find((c) => normalizeColor(c.color) === key);
+  return hit ? hit.stock : 0;
+}
+
 /** One cart choice: product + option + color (e.g. size 42 green). */
 function choiceKey(line: OrderLineInput) {
   return `${line.productId || "unknown"}::${line.variantId || "base"}::${normalizeColor(line.color)}`;
 }
 
-/** Physical stock bucket: product + option only (colors share size stock). */
-function stockKey(line: OrderLineInput) {
+/**
+ * Physical stock bucket.
+ * With per-color stocks: product + option + color.
+ * Legacy (no color stocks): product + option only.
+ */
+function stockKey(line: OrderLineInput, pack?: PackVariant | null) {
+  if (pack?.colors?.length) {
+    return `${line.productId || "unknown"}::${line.variantId || "base"}::${normalizeColor(line.color)}`;
+  }
   return `${line.productId || "unknown"}::${line.variantId || "base"}`;
 }
 
@@ -96,12 +157,9 @@ function toOrderLines(items: unknown): OrderLineInput[] {
 
 /**
  * Ensures every line has enough stock and respects per-choice maxPerOrder.
- * Max limit is per size+color (e.g. max 4 green size 42; black size 42 can still be added).
- * Stock is shared across colors of the same size.
  */
 export async function assertStockAvailable(items: OrderLineInput[]) {
   const choiceLines = aggregateBy(items, choiceKey);
-  const stockLines = aggregateBy(items, stockKey);
 
   const missingId = choiceLines.find((l) => !l.productId);
   if (missingId) {
@@ -139,29 +197,30 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
           `You can only buy ${pack.maxPerOrder} of "${product.name}" (${pack.label}${colorBit}) per order. Pick another size or color for the rest.`
         );
       }
+
+      const colorStock = findColorStock(pack, line.color);
+      if (colorStock !== null) {
+        if (!normalizeColor(line.color)) {
+          throw new AppError(400, `"${product.name}" (${pack.label}) needs a color selected.`);
+        }
+        if (line.quantity > colorStock) {
+          throw new AppError(
+            400,
+            `Only ${colorStock} of "${product.name}" (${pack.label} / ${line.color}) left in stock. You asked for ${line.quantity}.`
+          );
+        }
+      } else if (line.quantity > pack.stock) {
+        throw new AppError(
+          400,
+          `Only ${pack.stock} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity}.`
+        );
+      }
     } else if (variants.length > 0) {
       throw new AppError(
         400,
         `"${product.name}" needs an option selected. Please choose one on the product page.`
       );
-    }
-  }
-
-  for (const line of stockLines) {
-    const product = byId.get(line.productId!);
-    if (!product) continue;
-
-    const variants = parseVariants(product.variants);
-    if (line.variantId) {
-      const pack = variants.find((v) => v.id === line.variantId);
-      if (!pack) continue;
-      if (line.quantity > pack.stock) {
-        throw new AppError(
-          400,
-          `Only ${pack.stock} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity} across colors.`
-        );
-      }
-    } else if (variants.length === 0 && line.quantity > product.stock) {
+    } else if (line.quantity > product.stock) {
       throw new AppError(
         400,
         `Only ${product.stock} of "${product.name}" left in stock. You asked for ${line.quantity}.`
@@ -170,24 +229,33 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
   }
 }
 
-/**
- * Decrements pack / base stock after payment is confirmed.
- * Colors of the same size share one stock bucket.
- */
+/** Decrements pack / color / base stock after payment is confirmed. */
 export async function decrementStockForPaidOrder(items: unknown) {
-  const lines = aggregateBy(toOrderLines(items), stockKey);
+  const orderLines = toOrderLines(items);
 
-  for (const line of lines) {
+  for (const line of orderLines) {
     const product = await prisma.product.findUnique({ where: { id: line.productId! } });
     if (!product) continue;
 
     const variants = parseVariants(product.variants);
     if (line.variantId && variants.length > 0) {
-      const nextVariants = variants.map((v) =>
-        v.id === line.variantId
-          ? { ...v, stock: Math.max(0, v.stock - line.quantity) }
-          : v
-      );
+      const pack = variants.find((v) => v.id === line.variantId);
+      const nextVariants = variants.map((v) => {
+        if (v.id !== line.variantId) return v;
+        if (v.colors?.length) {
+          const key = normalizeColor(line.color);
+          const colors = v.colors.map((c) =>
+            normalizeColor(c.color) === key
+              ? { ...c, stock: Math.max(0, c.stock - line.quantity) }
+              : c
+          );
+          const stock = colors.reduce((sum, c) => sum + c.stock, 0);
+          return { ...v, colors, stock };
+        }
+        return { ...v, stock: Math.max(0, v.stock - line.quantity) };
+      });
+      // Preserve original pack identity if missing (shouldn't happen).
+      void pack;
       const stockSum = nextVariants.reduce((sum, v) => sum + v.stock, 0);
       await prisma.product.update({
         where: { id: product.id },
