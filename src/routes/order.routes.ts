@@ -128,6 +128,9 @@ router.get(
       where,
       orderBy: { createdAt: "desc" },
       take: 500,
+      include: {
+        user: { select: { name: true, firstName: true, lastName: true } },
+      },
     });
     res.json({ orders: orders.map(toOrderView) });
   })
@@ -137,7 +140,12 @@ router.get(
   "/:id",
   requireAuth,
   asyncHandler(async (req, res) => {
-    const order = await prisma.order.findUnique({ where: { id: String(req.params.id) } });
+    const order = await prisma.order.findUnique({
+      where: { id: String(req.params.id) },
+      include: {
+        user: { select: { name: true, firstName: true, lastName: true } },
+      },
+    });
     if (!order) throw new AppError(404, "Order not found");
     if (!isStaffRole(req.user!.role) && order.userId !== req.user!.id) {
       throw new AppError(403, "Not allowed");

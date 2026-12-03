@@ -35,29 +35,39 @@ export function unitPriceWithBonus(
   return roundMoney(listPrice * (1 - (bonusPercent as number) / 100));
 }
 
-type VariantRow = { id: string; price: number };
+type VariantRow = { id: string; label?: string; price: number };
 
 export function parseVariantPrices(raw: unknown): VariantRow[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter(
-      (v): v is { id: string; price: number } =>
+      (v): v is { id: string; label?: string; price: number } =>
         Boolean(v) &&
         typeof v === "object" &&
         typeof (v as { id?: unknown }).id === "string" &&
         typeof (v as { price?: unknown }).price === "number"
     )
-    .map((v) => ({ id: v.id, price: v.price }));
+    .map((v) => ({
+      id: v.id,
+      label: typeof v.label === "string" ? v.label : undefined,
+      price: v.price,
+    }));
 }
 
 export function listUnitPrice(opts: {
   productPrice: number;
   variants: unknown;
   variantId?: string;
+  size?: string;
 }): number {
   const variants = parseVariantPrices(opts.variants);
   if (opts.variantId) {
     const hit = variants.find((v) => v.id === opts.variantId);
+    if (hit) return hit.price;
+  }
+  if (opts.size?.trim()) {
+    const key = opts.size.trim().toLowerCase();
+    const hit = variants.find((v) => v.label?.trim().toLowerCase() === key);
     if (hit) return hit.price;
   }
   return opts.productPrice;

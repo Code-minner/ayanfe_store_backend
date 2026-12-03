@@ -98,6 +98,7 @@ async function applyCatalogPricing(items: CheckoutItem[]): Promise<CheckoutItem[
       productPrice: product.price,
       variants: product.variants,
       variantId: item.variantId,
+      size: item.size,
     });
     const productQty = qtyByProduct.get(item.productId) || item.quantity;
     const price = unitPriceWithBonus(
@@ -165,9 +166,18 @@ router.post(
       }
     }
 
+    let rawItems = req.body.items;
+    if (typeof rawItems === "string") {
+      try {
+        rawItems = JSON.parse(rawItems);
+      } catch {
+        throw new AppError(400, "Invalid cart items payload");
+      }
+    }
+
     const parsed = checkoutSchema.safeParse({
       email: req.body.email,
-      items: typeof req.body.items === "string" ? JSON.parse(req.body.items) : req.body.items,
+      items: rawItems,
       customerNote: req.body.customerNote,
       shipping,
     });
@@ -182,7 +192,14 @@ router.post(
     const { subtotal, fee, shippingFee, total } = totals(pricedItems, method);
 
     const email = parsed.data.email.toLowerCase();
-    let userId = req.user?.id;
+    let userId: string | undefined;
+    if (req.user?.id) {
+      const byToken = await prisma.user.findUnique({
+        where: { id: req.user.id },
+        select: { id: true },
+      });
+      userId = byToken?.id;
+    }
     if (!userId) {
       const existing = await prisma.user.findUnique({
         where: { email },
@@ -246,10 +263,27 @@ async function createPaystackOrder(req: Request, res: Response) {
     shippingFee,
   };
 
+  const email = body.email.toLowerCase();
+  let userId: string | undefined;
+  if (req.user?.id) {
+    const byToken = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { id: true },
+    });
+    userId = byToken?.id;
+  }
+  if (!userId) {
+    const existing = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true },
+    });
+    userId = existing?.id;
+  }
+
   const order = await prisma.order.create({
     data: {
-      userId: req.user?.id,
-      email: body.email,
+      userId,
+      email,
       items: pricedItems as Prisma.InputJsonValue,
       subtotal,
       fee,

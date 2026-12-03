@@ -5,6 +5,8 @@ import { AppError } from "../utils/AppError.js";
 export type OrderLineInput = {
   productId?: string;
   variantId?: string;
+  /** Size/option label (fallback lookup if a variant was merged after being added to cart). */
+  size?: string;
   /** Color choice. Stock and max limits apply per size+color when color stocks exist. */
   color?: string;
   name: string;
@@ -142,6 +144,22 @@ function aggregateBy(
   return [...map.values()];
 }
 
+function findMatchingVariant(
+  variants: PackVariant[],
+  variantId?: string,
+  size?: string
+): PackVariant | undefined {
+  if (variantId) {
+    const byId = variants.find((v) => v.id === variantId);
+    if (byId) return byId;
+  }
+  if (size?.trim()) {
+    const key = size.trim().toLowerCase();
+    return variants.find((v) => v.label.trim().toLowerCase() === key);
+  }
+  return undefined;
+}
+
 function toOrderLines(items: unknown): OrderLineInput[] {
   if (!Array.isArray(items)) return [];
   return items
@@ -149,6 +167,7 @@ function toOrderLines(items: unknown): OrderLineInput[] {
     .map((i) => ({
       productId: typeof i.productId === "string" ? i.productId : undefined,
       variantId: typeof i.variantId === "string" ? i.variantId : undefined,
+      size: typeof i.size === "string" ? i.size : undefined,
       color: typeof i.color === "string" ? i.color : undefined,
       name: typeof i.name === "string" ? i.name : "Item",
       quantity: typeof i.quantity === "number" ? i.quantity : 0,
@@ -184,8 +203,8 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
     }
 
     const variants = parseVariants(product.variants);
-    if (line.variantId) {
-      const pack = variants.find((v) => v.id === line.variantId);
+    if (line.variantId || (line.size && variants.length > 0)) {
+      const pack = findMatchingVariant(variants, line.variantId, line.size);
       if (!pack) {
         throw new AppError(
           400,
@@ -240,9 +259,13 @@ export async function decrementStockForPaidOrder(items: unknown) {
     if (!product) continue;
 
     const variants = parseVariants(product.variants);
-    if (line.variantId && variants.length > 0) {
+    const matchedPack =
+      variants.length > 0
+        ? findMatchingVariant(variants, line.variantId, line.size)
+        : undefined;
+    if (matchedPack) {
       const nextVariants = variants.map((v) => {
-        if (v.id !== line.variantId) return v;
+        if (v.id !== matchedPack.id) return v;
         if (v.colors?.length) {
           const key = normalizeColor(line.color);
           const colors = v.colors.map((c) =>

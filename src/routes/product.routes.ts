@@ -68,7 +68,22 @@ function normalizeVariants(
       colors: null as string[] | null,
     };
   }
-  const cleaned = variants.map((v) => {
+  const merged = new Map<
+    string,
+    {
+      id: string;
+      label: string;
+      price: number;
+      stock: number;
+      maxPerOrder?: number;
+      colors: { color: string; stock: number }[];
+    }
+  >();
+
+  for (const v of variants) {
+    const label = v.label.trim();
+    if (!label) continue;
+    const labelKey = label.toLowerCase();
     const colorEntries: { color: string; stock: number }[] = [];
     const seen = new Set<string>();
     if (Array.isArray(v.colors)) {
@@ -96,15 +111,46 @@ function normalizeVariants(
     const stockFromColors = colorEntries.reduce((sum, c) => sum + c.stock, 0);
     const stock =
       colorEntries.length > 0 ? stockFromColors : Math.max(0, Math.floor(v.stock) || 0);
-    return {
-      id: v.id.trim() || v.label.toLowerCase().replace(/\s+/g, "-"),
-      label: v.label.trim(),
-      price: v.price,
-      stock,
-      ...(v.maxPerOrder && v.maxPerOrder > 0 ? { maxPerOrder: v.maxPerOrder } : {}),
-      ...(colorEntries.length ? { colors: colorEntries } : {}),
-    };
-  });
+
+    const existing = merged.get(labelKey);
+    if (!existing) {
+      merged.set(labelKey, {
+        id: v.id.trim() || label.toLowerCase().replace(/\s+/g, "-"),
+        label,
+        price: v.price,
+        stock,
+        ...(v.maxPerOrder && v.maxPerOrder > 0 ? { maxPerOrder: v.maxPerOrder } : {}),
+        colors: colorEntries,
+      });
+    } else {
+      for (const c of colorEntries) {
+        const hit = existing.colors.find(
+          (x) => x.color.toLowerCase() === c.color.toLowerCase()
+        );
+        if (hit) hit.stock += c.stock;
+        else existing.colors.push({ ...c });
+      }
+      if (v.maxPerOrder && v.maxPerOrder > 0) {
+        existing.maxPerOrder = Math.max(existing.maxPerOrder ?? 0, v.maxPerOrder);
+      }
+      existing.price = Math.min(existing.price, v.price);
+      existing.stock =
+        existing.colors.length > 0
+          ? existing.colors.reduce((sum, c) => sum + c.stock, 0)
+          : existing.stock + stock;
+    }
+  }
+
+  const cleaned = [...merged.values()].map((entry) => ({
+    id: entry.id,
+    label: entry.label,
+    price: entry.price,
+    stock: entry.stock,
+    ...(entry.maxPerOrder && entry.maxPerOrder > 0
+      ? { maxPerOrder: entry.maxPerOrder }
+      : {}),
+    ...(entry.colors.length ? { colors: entry.colors } : {}),
+  }));
   const prices = cleaned.map((v) => v.price);
   const stocks = cleaned.map((v) => v.stock);
   // Flat list for product cards (unique color values across sizes).
@@ -190,8 +236,10 @@ router.get(
     const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
     if (q) {
       where.OR = [
+        { id: { contains: q, mode: "insensitive" } },
         { name: { contains: q, mode: "insensitive" } },
         { slug: { contains: q, mode: "insensitive" } },
+        { brand: { contains: q, mode: "insensitive" } },
         { categorySlug: { contains: q, mode: "insensitive" } },
         { category: { contains: q, mode: "insensitive" } },
       ];
@@ -323,34 +371,38 @@ router.put(
   requireStaff,
   asyncHandler(async (req, res) => {
     const body = productSchema.partial().parse(req.body);
+    const existing = await prisma.product.findUnique({
+      where: { id: String(req.params.id) },
+    });
+    if (!existing) throw new AppError(404, "Product not found");
+
+    const { brand, variants: rawVariants, ...rest } = body;
+    let data: Prisma.ProductUpdateInput = {
+      ...rest,
+      ...(brand !== undefined ? { brand: brand ?? "" } : {}),
+    };
+    if (rawVariants !== undefined) {
+      const normalized = normalizeVariants(
+        rawVariants,
+        body.price ?? existing.price,
+        body.stock ?? existing.stock
+      );
+      data = {
+        ...data,
+        variants: normalized.variants as Prisma.InputJsonValue,
+        price: normalized.price,
+        stock: normalized.stock,
+        // Keep product.colors in sync with per-size colors for cards / legacy.
+        colors:
+          normalized.variants.length > 0
+            ? normalized.colors ?? []
+            : body.colors !== undefined
+              ? body.colors
+              : existing.colors,
+      };
+    }
+
     try {
-      const existing = await prisma.product.findUnique({
-        where: { id: String(req.params.id) },
-      });
-      if (!existing) throw new AppError(404, "Product not found");
-
-      let data: Prisma.ProductUpdateInput = { ...body };
-      if (body.variants !== undefined) {
-        const normalized = normalizeVariants(
-          body.variants,
-          body.price ?? existing.price,
-          body.stock ?? existing.stock
-        );
-        data = {
-          ...body,
-          variants: normalized.variants as Prisma.InputJsonValue,
-          price: normalized.price,
-          stock: normalized.stock,
-          // Keep product.colors in sync with per-size colors for cards / legacy.
-          colors:
-            normalized.variants.length > 0
-              ? normalized.colors ?? []
-              : body.colors !== undefined
-                ? body.colors
-                : existing.colors,
-        };
-      }
-
       const product = await prisma.product.update({
         where: { id: String(req.params.id) },
         data,
@@ -358,7 +410,15 @@ router.put(
       res.json({ product: withId(product) });
     } catch (err) {
       if (err instanceof AppError) throw err;
-      throw new AppError(404, "Product not found");
+      if (err instanceof Prisma.PrismaClientKnownRequestError) {
+        if (err.code === "P2002") {
+          throw new AppError(409, "A product with this slug already exists");
+        }
+        if (err.code === "P2025") {
+          throw new AppError(404, "Product not found");
+        }
+      }
+      throw err;
     }
   })
 );

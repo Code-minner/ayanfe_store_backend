@@ -42,6 +42,7 @@ export type OrderView = Omit<Order, "items" | "shipping"> & {
   _id: string;
   items: OrderItem[];
   shipping: ShippingInfo | null;
+  customerName?: string;
 };
 
 export type SettingsView = Settings & {
@@ -58,12 +59,30 @@ export function parseShipping(shipping: unknown): ShippingInfo | null {
   return shipping as ShippingInfo;
 }
 
-export function toOrderView(order: Order): OrderView {
+type OrderWithOptionalUser = Order & {
+  user?: {
+    name?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+  } | null;
+};
+
+export function toOrderView(order: OrderWithOptionalUser): OrderView {
+  const { user, ...rest } = order;
+  const shipping = parseShipping(order.shipping);
+  const fromShipping =
+    shipping?.fullName?.trim() ||
+    [shipping?.firstName, shipping?.lastName].filter(Boolean).join(" ").trim();
+  const fromUser =
+    user?.name?.trim() ||
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim();
+  const customerName = fromShipping || fromUser || undefined;
   return {
-    ...order,
+    ...rest,
     _id: order.id,
     items: parseItems(order.items),
-    shipping: parseShipping(order.shipping),
+    shipping,
+    ...(customerName ? { customerName } : {}),
   };
 }
 

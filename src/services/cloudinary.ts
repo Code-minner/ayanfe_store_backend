@@ -21,7 +21,12 @@ function ensureCloudinary() {
   configured = true;
 }
 
-async function uploadImageBuffer(buffer: Buffer, filename: string, folder: string) {
+async function uploadImageBuffer(
+  buffer: Buffer,
+  filename: string,
+  folder: string,
+  resourceType: "image" | "auto" = "image"
+) {
   ensureCloudinary();
 
   return new Promise<{ url: string; publicId: string }>((resolve, reject) => {
@@ -29,11 +34,16 @@ async function uploadImageBuffer(buffer: Buffer, filename: string, folder: strin
       {
         folder,
         public_id: `${Date.now()}-${filename.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_")}`,
-        resource_type: "image",
+        resource_type: resourceType,
       },
       (err, result) => {
         if (err || !result?.secure_url) {
-          reject(err ?? new Error("Cloudinary upload failed"));
+          console.error("Cloudinary upload error:", err);
+          const msg =
+            err && typeof err === "object" && "message" in err && typeof err.message === "string"
+              ? err.message
+              : "Could not upload file. Please try again.";
+          reject(new AppError(502, `Upload failed: ${msg}`));
           return;
         }
         resolve({ url: result.secure_url, publicId: result.public_id });
@@ -44,7 +54,7 @@ async function uploadImageBuffer(buffer: Buffer, filename: string, folder: strin
 }
 
 export async function uploadReceiptBuffer(buffer: Buffer, filename: string) {
-  return uploadImageBuffer(buffer, filename, "ayanfe/receipts");
+  return uploadImageBuffer(buffer, filename, "ayanfe/receipts", "auto");
 }
 
 export async function uploadAvatarBuffer(buffer: Buffer, filename: string) {
@@ -83,7 +93,12 @@ export async function uploadProductImageBuffer(buffer: Buffer, publicId: string)
       },
       (err, result) => {
         if (err || !result?.secure_url) {
-          reject(err ?? new Error("Cloudinary upload failed"));
+          console.error("Cloudinary upload error:", err);
+          const msg =
+            err && typeof err === "object" && "message" in err && typeof err.message === "string"
+              ? err.message
+              : "Could not upload file. Please try again.";
+          reject(new AppError(502, `Upload failed: ${msg}`));
           return;
         }
         resolve({ url: result.secure_url, publicId: result.public_id });
