@@ -5,7 +5,13 @@ import { prisma } from "../db.js";
 import { getStoreSettings, getStoreSettingsView } from "../services/settings.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { AppError } from "../utils/AppError.js";
-import { requireAuth, requireAdmin, requireStaff, isStaffRole } from "../middleware/auth.js";
+import {
+  requireAuth,
+  requireAdmin,
+  requireStaff,
+  isStaffRole,
+  canApprovePayments,
+} from "../middleware/auth.js";
 import checkoutRoutes from "./checkout.routes.js";
 import { makeDocNumber, renderPrintDocument } from "../services/documents.js";
 import { allocateInvoiceNumber } from "../services/orderNumbers.js";
@@ -182,6 +188,15 @@ router.patch(
   requireStaff,
   asyncHandler(async (req, res) => {
     const status = z.enum(ORDER_STATUSES).parse(req.body.status);
+    if (
+      (status === "paid" || status === "failed") &&
+      !canApprovePayments(req.user!.role)
+    ) {
+      throw new AppError(
+        403,
+        "Only an Accountant or Super Admin can approve or reject payments"
+      );
+    }
     const existing = await prisma.order.findUnique({ where: { id: String(req.params.id) } });
     if (!existing) throw new AppError(404, "Order not found");
 

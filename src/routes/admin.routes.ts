@@ -9,6 +9,7 @@ import {
   requireAuth,
   requireStaff,
   requireAdmin,
+  requireAdminOrAccountant,
   requireSuperAdmin,
   type StaffRole,
 } from "../middleware/auth.js";
@@ -19,10 +20,11 @@ const router = Router();
 
 router.use(requireAuth, requireStaff);
 
-const STAFF_ROLES = ["support", "admin", "super_admin"] as const;
+const STAFF_ROLES = ["support", "accountant", "admin", "super_admin"] as const;
 
 const ROLE_LABEL: Record<string, string> = {
   support: "Customer Care",
+  accountant: "Accountant",
   admin: "Admin",
   super_admin: "Super Admin",
 };
@@ -142,10 +144,35 @@ router.patch(
   })
 );
 
-const PAID_STATUSES = ["paid", "processing", "shipped"] as const;
+const PAID_STATUSES = ["paid", "processing", "shipped", "completed"] as const;
 const PENDING_PAY_STATUSES = ["pending", "pending_verification", "on_hold"] as const;
 
-function monthWindow(ref = new Date()) {
+type StatsPeriod = "all" | "day" | "week" | "month";
+
+function periodWindows(period: StatsPeriod, ref = new Date()) {
+  if (period === "day") {
+    const startThis = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate());
+    const startNext = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 1);
+    const startPrev = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - 1);
+    return { startThis, startNext, startPrev };
+  }
+  if (period === "week") {
+    // Monday-start week
+    const day = ref.getDay();
+    const diffToMon = (day + 6) % 7;
+    const startThis = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() - diffToMon);
+    const startNext = new Date(
+      startThis.getFullYear(),
+      startThis.getMonth(),
+      startThis.getDate() + 7
+    );
+    const startPrev = new Date(
+      startThis.getFullYear(),
+      startThis.getMonth(),
+      startThis.getDate() - 7
+    );
+    return { startThis, startNext, startPrev };
+  }
   const startThis = new Date(ref.getFullYear(), ref.getMonth(), 1);
   const startNext = new Date(ref.getFullYear(), ref.getMonth() + 1, 1);
   const startPrev = new Date(ref.getFullYear(), ref.getMonth() - 1, 1);
@@ -171,9 +198,14 @@ async function sumOrders(where: {
 
 router.get(
   "/stats",
-  requireAdmin,
+  requireAdminOrAccountant,
   asyncHandler(async (req, res) => {
-    const { startThis, startNext, startPrev } = monthWindow();
+    const rawPeriod = typeof req.query.period === "string" ? req.query.period : "all";
+    const period: StatsPeriod =
+      rawPeriod === "day" || rawPeriod === "week" || rawPeriod === "month"
+        ? rawPeriod
+        : "all";
+    const { startThis, startNext, startPrev } = periodWindows(period);
     const nowYear = new Date().getFullYear();
     const yearRaw = Number(req.query.year);
     const year =
@@ -290,12 +322,18 @@ router.get(
     const completedOrders =
       (byStatus.paid?.count ?? 0) +
       (byStatus.processing?.count ?? 0) +
-      (byStatus.shipped?.count ?? 0);
+      (byStatus.shipped?.count ?? 0) +
+      (byStatus.completed?.count ?? 0);
     const canceledOrders =
       (byStatus.failed?.count ?? 0) + (byStatus.cancelled?.count ?? 0);
 
+    const scopedPaid = period === "all" ? paidAll : paidThis;
+    const scopedInflow = period === "all" ? inflowAll : inflowThis;
+    const scopedPending = period === "all" ? pendingPay : pendingPayThis;
+
     res.json({
       stats: {
+        period,
         customers,
         customersChangePct: pctChange(customersThis, customersPrev),
         staff,
@@ -307,14 +345,14 @@ router.get(
         ordersPending: pendingOrders,
         ordersCompleted: completedOrders,
         ordersCanceled: canceledOrders,
-        revenueConfirmed: paidAll.sum,
+        revenueConfirmed: scopedPaid.sum,
         revenueConfirmedChangePct: pctChange(paidThis.sum, paidPrev.sum),
-        revenueInflow: inflowAll.sum,
+        revenueInflow: scopedInflow.sum,
         revenueInflowChangePct: pctChange(inflowThis.sum, inflowPrev.sum),
-        revenuePending: pendingPay.sum,
+        revenuePending: scopedPending.sum,
         revenuePendingChangePct: pctChange(pendingPayThis.sum, pendingPayPrev.sum),
-        paidCount: paidAll.count,
-        pendingPayCount: pendingPay.count,
+        paidCount: scopedPaid.count,
+        pendingPayCount: scopedPending.count,
         byStatus,
         byMethod,
         customersChart,
@@ -347,7 +385,7 @@ router.post(
       .object({
         name: z.string().min(2),
         email: z.string().email(),
-        role: z.enum(["support", "admin", "super_admin"]).default("admin"),
+        role: z.enum(["support", "accountant", "admin", "super_admin"]).default("admin"),
       })
       .parse(req.body);
 
@@ -403,7 +441,7 @@ router.patch(
   requireSuperAdmin,
   asyncHandler(async (req, res) => {
     const body = z
-      .object({ role: z.enum(["support", "admin", "super_admin"]) })
+      .object({ role: z.enum(["support", "accountant", "admin", "super_admin"]) })
       .parse(req.body);
 
     const existing = await prisma.user.findFirst({

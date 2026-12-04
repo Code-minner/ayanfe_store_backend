@@ -4,7 +4,7 @@ import { env } from "../config/env.js";
 import { AppError } from "../utils/AppError.js";
 import { prisma } from "../db.js";
 
-export type StaffRole = "support" | "admin" | "super_admin";
+export type StaffRole = "support" | "accountant" | "admin" | "super_admin";
 export type AppRole = "customer" | StaffRole;
 
 export interface AuthUser {
@@ -22,10 +22,15 @@ declare global {
   }
 }
 
-const STAFF_ROLES: StaffRole[] = ["support", "admin", "super_admin"];
+const STAFF_ROLES: StaffRole[] = ["support", "accountant", "admin", "super_admin"];
 
 export function isStaffRole(role: string): role is StaffRole {
   return STAFF_ROLES.includes(role as StaffRole);
+}
+
+/** Only Accountant and Super Admin can view/approve payments. */
+export function canApprovePayments(role: string): boolean {
+  return role === "accountant" || role === "super_admin";
 }
 
 export function signToken(user: AuthUser) {
@@ -87,6 +92,28 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   if (!req.user) return next(new AppError(401, "Authentication required"));
   if (req.user.role !== "admin" && req.user.role !== "super_admin") {
     return next(new AppError(403, "Admin access required"));
+  }
+  next();
+}
+
+/** Admin, Accountant, or Super Admin (for stats/totals). */
+export function requireAdminOrAccountant(req: Request, _res: Response, next: NextFunction) {
+  if (!req.user) return next(new AppError(401, "Authentication required"));
+  if (
+    req.user.role !== "admin" &&
+    req.user.role !== "super_admin" &&
+    req.user.role !== "accountant"
+  ) {
+    return next(new AppError(403, "Admin or Accountant access required"));
+  }
+  next();
+}
+
+/** Only Accountant or Super Admin can approve/manage payments. */
+export function requirePaymentApprover(req: Request, _res: Response, next: NextFunction) {
+  if (!req.user) return next(new AppError(401, "Authentication required"));
+  if (!canApprovePayments(req.user.role)) {
+    return next(new AppError(403, "Only an Accountant or Super Admin can approve payments"));
   }
   next();
 }

@@ -10,6 +10,7 @@ datasource db {
 enum Role {
   customer
   support
+  accountant
   admin
   super_admin
 }
