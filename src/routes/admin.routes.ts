@@ -288,7 +288,8 @@ router.get(
 
     const customersChart = Array.from({ length: 12 }, () => 0);
     for (const u of customersByMonth) {
-      customersChart[u.createdAt.getMonth()] += 1;
+      const month = u.createdAt.getMonth();
+      customersChart[month] = (customersChart[month] ?? 0) + 1;
     }
 
     const startYear = firstCustomer?.createdAt

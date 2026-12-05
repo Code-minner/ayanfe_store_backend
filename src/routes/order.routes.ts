@@ -99,7 +99,7 @@ router.get(
     const orders = await prisma.order.findMany({
       where,
       orderBy: { createdAt: "asc" },
-      take: 500,
+      take: 5000,
     });
     if (orders.length === 0) throw new AppError(404, "No orders found for print");
 
@@ -126,19 +126,39 @@ router.get(
   requireAuth,
   requireStaff,
   asyncHandler(async (req, res) => {
-    const where =
+    const statusRaw =
       typeof req.query.status === "string" && req.query.status !== "all"
-        ? { status: z.enum(ORDER_STATUSES).parse(req.query.status) }
-        : {};
+        ? req.query.status
+        : "";
+    // Support one status or comma-separated list (e.g. pending,pending_verification).
+    const statusList = statusRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((s) => z.enum(ORDER_STATUSES).parse(s));
+
+    const limitRaw = Number(req.query.limit);
+    const take =
+      Number.isFinite(limitRaw) && limitRaw > 0
+        ? Math.min(Math.floor(limitRaw), 10000)
+        : 5000;
+
+    const where =
+      statusList.length === 1
+        ? { status: statusList[0] }
+        : statusList.length > 1
+          ? { status: { in: statusList } }
+          : {};
+
     const orders = await prisma.order.findMany({
       where,
       orderBy: { createdAt: "desc" },
-      take: 500,
+      take,
       include: {
         user: { select: { name: true, firstName: true, lastName: true } },
       },
     });
-    res.json({ orders: orders.map(toOrderView) });
+    res.json({ orders: orders.map(toOrderView), totalReturned: orders.length });
   })
 );
 
