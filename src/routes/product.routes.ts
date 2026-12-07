@@ -109,8 +109,10 @@ function normalizeVariants(
       }
     }
     const stockFromColors = colorEntries.reduce((sum, c) => sum + c.stock, 0);
-    const stock =
-      colorEntries.length > 0 ? stockFromColors : Math.max(0, Math.floor(v.stock) || 0);
+    const rawSizeStock = Math.max(0, Math.floor(v.stock) || 0);
+    // Keep size stock when color rows are label-only (all zeros). Only switch to
+    // summed color stock once real per-color inventory exists.
+    const stock = stockFromColors > 0 ? stockFromColors : rawSizeStock;
 
     const existing = merged.get(labelKey);
     if (!existing) {
@@ -134,23 +136,27 @@ function normalizeVariants(
         existing.maxPerOrder = Math.max(existing.maxPerOrder ?? 0, v.maxPerOrder);
       }
       existing.price = Math.min(existing.price, v.price);
+      const mergedColorStock = existing.colors.reduce((sum, c) => sum + c.stock, 0);
       existing.stock =
-        existing.colors.length > 0
-          ? existing.colors.reduce((sum, c) => sum + c.stock, 0)
-          : existing.stock + stock;
+        mergedColorStock > 0 ? mergedColorStock : existing.stock + rawSizeStock;
     }
   }
 
-  const cleaned = [...merged.values()].map((entry) => ({
-    id: entry.id,
-    label: entry.label,
-    price: entry.price,
-    stock: entry.stock,
-    ...(entry.maxPerOrder && entry.maxPerOrder > 0
-      ? { maxPerOrder: entry.maxPerOrder }
-      : {}),
-    ...(entry.colors.length ? { colors: entry.colors } : {}),
-  }));
+  const cleaned = [...merged.values()].map((entry) => {
+    const colorStock = entry.colors.reduce((sum, c) => sum + c.stock, 0);
+    const usesColorInventory = colorStock > 0;
+    return {
+      id: entry.id,
+      label: entry.label,
+      price: entry.price,
+      stock: usesColorInventory ? colorStock : entry.stock,
+      ...(entry.maxPerOrder && entry.maxPerOrder > 0
+        ? { maxPerOrder: entry.maxPerOrder }
+        : {}),
+      // Persist color labels even when stock is still size-based (legacy).
+      ...(entry.colors.length ? { colors: entry.colors } : {}),
+    };
+  });
   const prices = cleaned.map((v) => v.price);
   const stocks = cleaned.map((v) => v.stock);
   // Flat list for product cards (unique color values across sizes).

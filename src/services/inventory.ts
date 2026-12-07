@@ -81,19 +81,19 @@ export function parseVariants(raw: unknown): PackVariant[] {
         rawColors.some((c) => c && typeof c === "object" && "stock" in c);
       const colors = parseColorEntries(rawColors);
       const stockFromColors = colors.reduce((sum, c) => sum + c.stock, 0);
-      // Legacy string[] colors keep the size stock. Structured color stocks sum.
-      const stock = hasStructuredColorStock
-        ? stockFromColors
-        : Math.max(0, Math.floor(v.stock as number));
+      const rawSizeStock = Math.max(0, Math.floor(v.stock as number));
+      // Real per-color inventory only when at least one color has stock > 0.
+      // Legacy rows often keep {color, stock:0} labels while size stock is still
+      // on the pack. Treating those as color inventory made cart OK / checkout OOS.
+      const usesColorInventory = hasStructuredColorStock && stockFromColors > 0;
+      const stock = usesColorInventory ? stockFromColors : rawSizeStock;
       return {
         id: v.id as string,
         label: v.label as string,
         price: v.price as number,
         stock,
         ...(maxPerOrder ? { maxPerOrder } : {}),
-        // Only attach colors when they carry real per-color stock.
-        // Legacy label-only colors must not gate or wipe size stock.
-        ...(hasStructuredColorStock && colors.length ? { colors } : {}),
+        ...(usesColorInventory && colors.length ? { colors } : {}),
       };
     });
 }
@@ -107,7 +107,9 @@ function findColorStock(pack: PackVariant, color?: string): number | null {
   const key = normalizeColor(color);
   if (!key) return 0;
   const hit = pack.colors.find((c) => normalizeColor(c.color) === key);
-  return hit ? hit.stock : 0;
+  // Unknown / renamed color: do not pretend stock is 0 (that blocked checkout).
+  if (!hit) return null;
+  return hit.stock;
 }
 
 /** One cart choice: product + option + color (e.g. size 42 green). */
@@ -220,9 +222,15 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
       }
 
       const colorStock = findColorStock(pack, line.color);
-      if (colorStock !== null) {
+      if (pack.colors?.length) {
         if (!normalizeColor(line.color)) {
           throw new AppError(400, `"${product.name}" (${pack.label}) needs a color selected.`);
+        }
+        if (colorStock === null) {
+          throw new AppError(
+            400,
+            `The color "${line.color}" for "${product.name}" (${pack.label}) is no longer available. Please remove it from cart and choose another.`
+          );
         }
         if (line.quantity > colorStock) {
           throw new AppError(
