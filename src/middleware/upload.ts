@@ -8,18 +8,8 @@ const IMAGE_MIME_TYPES = new Set([
   "image/webp",
 ]);
 
-const RECEIPT_MIME_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/heic",
-  "image/heif",
-  "image/gif",
-  "application/pdf",
-]);
-
-const RECEIPT_EXTENSIONS = /\.(png|jpe?g|webp|heic|heif|gif|pdf)$/i;
+const RECEIPT_EXTENSIONS =
+  /\.(png|jpe?g|jfif|webp|heic|heif|gif|bmp|tif|tiff|avif|svg|pdf)$/i;
 
 function imageFilter(
   _req: Express.Request,
@@ -37,14 +27,23 @@ function receiptFilter(
   cb: multer.FileFilterCallback
 ) {
   const mime = (file.mimetype || "").toLowerCase();
-  const okMime = RECEIPT_MIME_TYPES.has(mime);
-  // Mobile browsers / in-app WebViews sometimes send empty or octet-stream MIME types.
+  const name = file.originalname || "";
+  // Accept every image/* (phones send many variants), PDF, or unknown MIME with an image/pdf extension.
+  const okMime =
+    mime.startsWith("image/") ||
+    mime === "application/pdf" ||
+    mime === "application/x-pdf";
   const okFallbackExt =
-    (!mime || mime === "application/octet-stream") &&
-    RECEIPT_EXTENSIONS.test(file.originalname || "");
-  if (!okMime && !okFallbackExt) {
+    (!mime ||
+      mime === "application/octet-stream" ||
+      mime === "binary/octet-stream" ||
+      mime === "application/force-download") &&
+    RECEIPT_EXTENSIONS.test(name);
+  // Some Android WebViews label screenshots oddly but keep a real image extension.
+  const okExtAsImage = RECEIPT_EXTENSIONS.test(name);
+  if (!okMime && !okFallbackExt && !okExtAsImage) {
     return cb(
-      new AppError(400, "Only PNG, JPG, WEBP, HEIC, or PDF receipts are allowed")
+      new AppError(400, "Please upload an image or PDF of your payment receipt.")
     );
   }
   cb(null, true);
