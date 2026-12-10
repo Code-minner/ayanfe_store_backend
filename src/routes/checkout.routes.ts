@@ -14,6 +14,7 @@ import { toOrderView } from "../types/order.js";
 import {
   assertStockAvailable,
   decrementStockForPaidOrder,
+  getStockIssues,
 } from "../services/inventory.js";
 import { shippingFeeFor, SHIPPING_METHOD_IDS } from "../services/shippingFees.js";
 import {
@@ -138,6 +139,24 @@ router.get(
         bankTransfer: Boolean(settings.bankTransferEnabled),
       },
       storeName: settings.storeName,
+    });
+  })
+);
+
+/** Live cart stock check so OOS items never reach payment / receipt upload. */
+router.post(
+  "/validate-stock",
+  asyncHandler(async (req, res) => {
+    const itemsRaw = Array.isArray(req.body?.items) ? req.body.items : [];
+    const parsed = z.array(itemSchema).min(1).safeParse(itemsRaw);
+    if (!parsed.success) {
+      throw new AppError(400, parsed.error.issues[0]?.message ?? "Invalid cart items");
+    }
+    const issues = await getStockIssues(parsed.data);
+    res.json({
+      ok: issues.length === 0,
+      issues,
+      message: issues[0]?.message ?? null,
     });
   })
 );

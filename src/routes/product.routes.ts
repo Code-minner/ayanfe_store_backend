@@ -246,6 +246,7 @@ router.get(
         { name: { contains: q, mode: "insensitive" } },
         { slug: { contains: q, mode: "insensitive" } },
         { brand: { contains: q, mode: "insensitive" } },
+        { subtitle: { contains: q, mode: "insensitive" } },
         { categorySlug: { contains: q, mode: "insensitive" } },
         { category: { contains: q, mode: "insensitive" } },
       ];

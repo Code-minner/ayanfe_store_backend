@@ -178,18 +178,33 @@ function toOrderLines(items: unknown): OrderLineInput[] {
     .filter((i) => i.productId && i.quantity > 0);
 }
 
+export type StockIssue = {
+  productId?: string;
+  variantId?: string;
+  size?: string;
+  color?: string;
+  name: string;
+  message: string;
+  available: number;
+  requested: number;
+};
+
 /**
- * Ensures every line has enough stock and respects per-choice maxPerOrder.
+ * Non-throwing stock check used by checkout validate + assertStockAvailable.
  */
-export async function assertStockAvailable(items: OrderLineInput[]) {
+export async function getStockIssues(items: OrderLineInput[]): Promise<StockIssue[]> {
   const choiceLines = aggregateBy(items, choiceKey);
+  const issues: StockIssue[] = [];
 
   const missingId = choiceLines.find((l) => !l.productId);
   if (missingId) {
-    throw new AppError(
-      400,
-      `Missing product id for "${missingId.name}". Please remove it from cart and add it again.`
-    );
+    issues.push({
+      name: missingId.name,
+      message: `Missing product id for "${missingId.name}". Please remove it from cart and add it again.`,
+      available: 0,
+      requested: missingId.quantity,
+    });
+    return issues;
   }
 
   const ids = [...new Set(choiceLines.map((l) => l.productId!))];
@@ -199,63 +214,100 @@ export async function assertStockAvailable(items: OrderLineInput[]) {
   const byId = new Map(products.map((p) => [p.id, p]));
 
   for (const line of choiceLines) {
+    const base = {
+      productId: line.productId,
+      variantId: line.variantId,
+      size: line.size,
+      color: line.color,
+      name: line.name,
+      requested: line.quantity,
+    };
     const product = byId.get(line.productId!);
     if (!product) {
-      throw new AppError(400, `"${line.name}" is no longer available.`);
+      issues.push({
+        ...base,
+        message: `"${line.name}" is no longer available.`,
+        available: 0,
+      });
+      continue;
     }
 
     const variants = parseVariants(product.variants);
     if (line.variantId || (line.size && variants.length > 0)) {
       const pack = findMatchingVariant(variants, line.variantId, line.size);
       if (!pack) {
-        throw new AppError(
-          400,
-          `That option for "${line.name}" is no longer available. Please choose another.`
-        );
+        issues.push({
+          ...base,
+          message: `That option for "${line.name}" is no longer available. Please choose another.`,
+          available: 0,
+        });
+        continue;
       }
       if (pack.maxPerOrder && line.quantity > pack.maxPerOrder) {
         const colorBit = line.color ? ` / ${line.color}` : "";
-        throw new AppError(
-          400,
-          `You can only buy ${pack.maxPerOrder} of "${product.name}" (${pack.label}${colorBit}) per order. Pick another size or color for the rest.`
-        );
+        issues.push({
+          ...base,
+          message: `You can only buy ${pack.maxPerOrder} of "${product.name}" (${pack.label}${colorBit}) per order. Pick another size or color for the rest.`,
+          available: pack.maxPerOrder,
+        });
       }
 
       const colorStock = findColorStock(pack, line.color);
       if (pack.colors?.length) {
         if (!normalizeColor(line.color)) {
-          throw new AppError(400, `"${product.name}" (${pack.label}) needs a color selected.`);
+          issues.push({
+            ...base,
+            message: `"${product.name}" (${pack.label}) needs a color selected.`,
+            available: 0,
+          });
+          continue;
         }
         if (colorStock === null) {
-          throw new AppError(
-            400,
-            `The color "${line.color}" for "${product.name}" (${pack.label}) is no longer available. Please remove it from cart and choose another.`
-          );
+          issues.push({
+            ...base,
+            message: `The color "${line.color}" for "${product.name}" (${pack.label}) is no longer available. Please remove it from cart and choose another.`,
+            available: 0,
+          });
+          continue;
         }
         if (line.quantity > colorStock) {
-          throw new AppError(
-            400,
-            `Only ${colorStock} of "${product.name}" (${pack.label} / ${line.color}) left in stock. You asked for ${line.quantity}.`
-          );
+          issues.push({
+            ...base,
+            message: `Only ${colorStock} of "${product.name}" (${pack.label} / ${line.color}) left in stock. You asked for ${line.quantity}.`,
+            available: colorStock,
+          });
         }
       } else if (line.quantity > pack.stock) {
-        throw new AppError(
-          400,
-          `Only ${pack.stock} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity}.`
-        );
+        issues.push({
+          ...base,
+          message: `Only ${pack.stock} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity}.`,
+          available: pack.stock,
+        });
       }
     } else if (variants.length > 0) {
-      throw new AppError(
-        400,
-        `"${product.name}" needs an option selected. Please choose one on the product page.`
-      );
+      issues.push({
+        ...base,
+        message: `"${product.name}" needs an option selected. Please choose one on the product page.`,
+        available: 0,
+      });
     } else if (line.quantity > product.stock) {
-      throw new AppError(
-        400,
-        `Only ${product.stock} of "${product.name}" left in stock. You asked for ${line.quantity}.`
-      );
+      issues.push({
+        ...base,
+        message: `Only ${product.stock} of "${product.name}" left in stock. You asked for ${line.quantity}.`,
+        available: product.stock,
+      });
     }
   }
+
+  return issues;
+}
+
+/**
+ * Ensures every line has enough stock and respects per-choice maxPerOrder.
+ */
+export async function assertStockAvailable(items: OrderLineInput[]) {
+  const issues = await getStockIssues(items);
+  if (issues[0]) throw new AppError(400, issues[0].message);
 }
 
 /** Decrements pack / color / base stock when an order is placed or paid. */
