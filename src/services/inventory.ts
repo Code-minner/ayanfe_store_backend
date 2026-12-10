@@ -1,6 +1,12 @@
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../db.js";
 import { AppError } from "../utils/AppError.js";
+import { heldQuantity } from "./stockHolds.js";
+
+export type StockCheckOptions = {
+  /** Ignore this shopper's own checkout hold when checking availability. */
+  exceptSessionId?: string | null;
+};
 
 export type OrderLineInput = {
   productId?: string;
@@ -189,10 +195,29 @@ export type StockIssue = {
   requested: number;
 };
 
+async function freeStockForLine(
+  line: OrderLineInput,
+  physical: number,
+  opts?: StockCheckOptions
+) {
+  const held = await heldQuantity({
+    productId: line.productId!,
+    variantId: line.variantId,
+    size: line.size,
+    color: line.color,
+    exceptSessionId: opts?.exceptSessionId,
+  });
+  return Math.max(0, physical - held);
+}
+
 /**
  * Non-throwing stock check used by checkout validate + assertStockAvailable.
+ * Subtracts other shoppers' active checkout holds from free stock.
  */
-export async function getStockIssues(items: OrderLineInput[]): Promise<StockIssue[]> {
+export async function getStockIssues(
+  items: OrderLineInput[],
+  opts?: StockCheckOptions
+): Promise<StockIssue[]> {
   const choiceLines = aggregateBy(items, choiceKey);
   const issues: StockIssue[] = [];
 
@@ -270,19 +295,29 @@ export async function getStockIssues(items: OrderLineInput[]): Promise<StockIssu
           });
           continue;
         }
-        if (line.quantity > colorStock) {
+        const available = await freeStockForLine(line, colorStock, opts);
+        if (line.quantity > available) {
           issues.push({
             ...base,
-            message: `Only ${colorStock} of "${product.name}" (${pack.label} / ${line.color}) left in stock. You asked for ${line.quantity}.`,
-            available: colorStock,
+            message:
+              available <= 0
+                ? `"${product.name}" (${pack.label} / ${line.color}) is held by another customer right now. Try again in a few minutes or pick another option.`
+                : `Only ${available} of "${product.name}" (${pack.label} / ${line.color}) left in stock. You asked for ${line.quantity}.`,
+            available,
           });
         }
-      } else if (line.quantity > pack.stock) {
-        issues.push({
-          ...base,
-          message: `Only ${pack.stock} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity}.`,
-          available: pack.stock,
-        });
+      } else {
+        const available = await freeStockForLine(line, pack.stock, opts);
+        if (line.quantity > available) {
+          issues.push({
+            ...base,
+            message:
+              available <= 0
+                ? `"${product.name} (${pack.label})" is held by another customer right now. Try again in a few minutes or pick another option.`
+                : `Only ${available} of "${product.name} (${pack.label})" left in stock. You asked for ${line.quantity}.`,
+            available,
+          });
+        }
       }
     } else if (variants.length > 0) {
       issues.push({
@@ -290,12 +325,18 @@ export async function getStockIssues(items: OrderLineInput[]): Promise<StockIssu
         message: `"${product.name}" needs an option selected. Please choose one on the product page.`,
         available: 0,
       });
-    } else if (line.quantity > product.stock) {
-      issues.push({
-        ...base,
-        message: `Only ${product.stock} of "${product.name}" left in stock. You asked for ${line.quantity}.`,
-        available: product.stock,
-      });
+    } else {
+      const available = await freeStockForLine(line, product.stock, opts);
+      if (line.quantity > available) {
+        issues.push({
+          ...base,
+          message:
+            available <= 0
+              ? `"${product.name}" is held by another customer right now. Try again in a few minutes.`
+              : `Only ${available} of "${product.name}" left in stock. You asked for ${line.quantity}.`,
+          available,
+        });
+      }
     }
   }
 
@@ -305,8 +346,11 @@ export async function getStockIssues(items: OrderLineInput[]): Promise<StockIssu
 /**
  * Ensures every line has enough stock and respects per-choice maxPerOrder.
  */
-export async function assertStockAvailable(items: OrderLineInput[]) {
-  const issues = await getStockIssues(items);
+export async function assertStockAvailable(
+  items: OrderLineInput[],
+  opts?: StockCheckOptions
+) {
+  const issues = await getStockIssues(items, opts);
   if (issues[0]) throw new AppError(400, issues[0].message);
 }
 

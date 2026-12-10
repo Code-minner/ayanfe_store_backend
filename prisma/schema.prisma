@@ -158,3 +158,22 @@ model EmailOtp {
 
   @@index([email, purpose])
 }
+
+/** Soft checkout reservation: last units locked for ~5 minutes while someone pays. */
+model StockHold {
+  id        String   @id @default(cuid())
+  sessionId String
+  productId String
+  variantId String   @default("")
+  size      String   @default("")
+  color     String   @default("")
+  quantity  Int
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([sessionId, productId, variantId, size, color])
+  @@index([expiresAt])
+  @@index([productId, expiresAt])
+  @@index([sessionId, expiresAt])
+}

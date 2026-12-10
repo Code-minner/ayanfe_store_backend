@@ -2,6 +2,12 @@
 import { z } from "zod";
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma, withId, withIds } from "../db.js";
+import { parseVariants } from "../services/inventory.js";
+import {
+  holdBucketKey,
+  heldBucketsForProduct,
+  heldBucketsForProducts,
+} from "../services/stockHolds.js";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { AppError } from "../utils/AppError.js";
 import { requireAuth, requireAdmin, requireStaff } from "../middleware/auth.js";
@@ -216,6 +222,48 @@ function productHasSellableStock(product: {
   );
 }
 
+/** Subtract active checkout holds so reserved last units look sold out to others. */
+function applyHoldBucketsToProduct<
+  T extends { id: string; stock: number; variants?: unknown },
+>(product: T, held: Map<string, number>): T {
+  if (!held.size) return product;
+  const variants = parseVariants(product.variants);
+  if (!variants.length) {
+    const anyHeld = [...held.values()].reduce((sum, n) => sum + n, 0);
+    return { ...product, stock: Math.max(0, product.stock - anyHeld) };
+  }
+  const nextVariants = variants.map((v) => {
+    if (v.colors?.length) {
+      const colors = v.colors.map((c) => {
+        const key = holdBucketKey({
+          productId: product.id,
+          variantId: v.id,
+          size: v.label,
+          color: c.color,
+        });
+        return { ...c, stock: Math.max(0, c.stock - (held.get(key) ?? 0)) };
+      });
+      return {
+        ...v,
+        colors,
+        stock: colors.reduce((sum, c) => sum + c.stock, 0),
+      };
+    }
+    const key = holdBucketKey({
+      productId: product.id,
+      variantId: v.id,
+      size: v.label,
+    });
+    return { ...v, stock: Math.max(0, v.stock - (held.get(key) ?? 0)) };
+  });
+  const stockSum = nextVariants.reduce((sum, v) => sum + v.stock, 0);
+  return {
+    ...product,
+    variants: nextVariants,
+    stock: stockSum,
+  };
+}
+
 router.get(
   "/",
   asyncHandler(async (req, res) => {
@@ -268,14 +316,19 @@ router.get(
       }),
     ]);
 
+    let shaped = withIds(products);
     if (!adminAll) {
-      res.setHeader("Cache-Control", "public, s-maxage=30, stale-while-revalidate=120");
+      const holdMap = await heldBucketsForProducts(shaped.map((p) => p.id));
+      shaped = shaped.map((p) =>
+        applyHoldBucketsToProduct(p, holdMap.get(p.id) ?? new Map())
+      );
+      res.setHeader("Cache-Control", "public, s-maxage=15, stale-while-revalidate=60");
     } else {
       res.setHeader("Cache-Control", "no-store");
     }
 
     res.json({
-      products: withIds(products),
+      products: shaped,
       total,
       page,
       limit,
@@ -300,13 +353,17 @@ router.get(
       throw new AppError(404, "Product not found");
     }
 
+    let shaped = withId(product);
     if (!includeInactive) {
-      res.setHeader("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+      const holdMap = await heldBucketsForProduct(shaped.id);
+      shaped = applyHoldBucketsToProduct(shaped, holdMap);
+      // Short cache: checkout holds change availability quickly.
+      res.setHeader("Cache-Control", "public, s-maxage=10, stale-while-revalidate=30");
     } else {
       res.setHeader("Cache-Control", "no-store");
     }
 
-    res.json({ product: withId(product) });
+    res.json({ product: shaped });
   })
 );
 

@@ -16,6 +16,11 @@ import {
   decrementStockForPaidOrder,
   getStockIssues,
 } from "../services/inventory.js";
+import {
+  HOLD_MINUTES,
+  releaseHolds,
+  replaceCheckoutHolds,
+} from "../services/stockHolds.js";
 import { shippingFeeFor, SHIPPING_METHOD_IDS } from "../services/shippingFees.js";
 import {
   listUnitPrice,
@@ -143,6 +148,13 @@ router.get(
   })
 );
 
+function checkoutSessionId(req: Request) {
+  const fromHeader = req.header("x-checkout-session");
+  const fromBody =
+    typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
+  return String(fromHeader || fromBody || "").trim();
+}
+
 /** Live cart stock check so OOS items never reach payment / receipt upload. */
 router.post(
   "/validate-stock",
@@ -152,11 +164,53 @@ router.post(
     if (!parsed.success) {
       throw new AppError(400, parsed.error.issues[0]?.message ?? "Invalid cart items");
     }
-    const issues = await getStockIssues(parsed.data);
+    const sessionId = checkoutSessionId(req);
+    const issues = await getStockIssues(parsed.data, {
+      exceptSessionId: sessionId || null,
+    });
     res.json({
       ok: issues.length === 0,
       issues,
       message: issues[0]?.message ?? null,
+    });
+  })
+);
+
+/**
+ * Reserve cart lines for HOLD_MINUTES while the shopper pays.
+ * Other customers see those units as unavailable until the hold expires.
+ */
+router.post(
+  "/hold",
+  asyncHandler(async (req, res) => {
+    const sessionId = checkoutSessionId(req);
+    if (!sessionId) throw new AppError(400, "Missing checkout session");
+    const itemsRaw = Array.isArray(req.body?.items) ? req.body.items : [];
+    const parsed = z.array(itemSchema).min(1).safeParse(itemsRaw);
+    if (!parsed.success) {
+      throw new AppError(400, parsed.error.issues[0]?.message ?? "Invalid cart items");
+    }
+
+    const issues = await getStockIssues(parsed.data, { exceptSessionId: sessionId });
+    if (issues[0]) throw new AppError(400, issues[0].message);
+
+    const hold = await replaceCheckoutHolds(
+      sessionId,
+      parsed.data.map((i) => ({
+        productId: i.productId,
+        variantId: i.variantId,
+        size: i.size,
+        color: i.color,
+        quantity: i.quantity,
+      })),
+      HOLD_MINUTES
+    );
+
+    res.json({
+      ok: true,
+      holdMinutes: hold.holdMinutes,
+      expiresAt: hold.expiresAt.toISOString(),
+      message: `Items reserved for ${HOLD_MINUTES} minutes while you complete payment.`,
     });
   })
 );
@@ -203,7 +257,10 @@ router.post(
     if (!parsed.success) throw new AppError(400, parsed.error.issues[0]?.message ?? "Invalid payload");
     if (!req.file) throw new AppError(400, "Please upload proof of payment");
 
-    await assertStockAvailable(parsed.data.items);
+    const sessionId = checkoutSessionId(req);
+    await assertStockAvailable(parsed.data.items, {
+      exceptSessionId: sessionId || null,
+    });
     const pricedItems = await applyCatalogPricing(parsed.data.items);
 
     const uploaded = await uploadReceiptBuffer(req.file.buffer, req.file.originalname);
@@ -252,9 +309,11 @@ router.post(
 
     const view = toOrderView(order);
     // Bank transfer with receipt: treat as purchased and reduce stock now.
-    void decrementStockForPaidOrder(order.items).catch((err) =>
-      console.error("stock decrement failed", err)
-    );
+    void decrementStockForPaidOrder(order.items)
+      .then(async () => {
+        if (sessionId) await releaseHolds(sessionId);
+      })
+      .catch((err) => console.error("stock decrement failed", err));
     void sendOrderPlacedEmails(view).catch((err) => console.error("order email failed", err));
 
     res.status(201).json({ order: view });
@@ -271,7 +330,21 @@ async function createPaystackOrder(req: Request, res: Response) {
   }
 
   const body = checkoutSchema.parse(req.body);
-  await assertStockAvailable(body.items);
+  const sessionId = checkoutSessionId(req);
+  await assertStockAvailable(body.items, { exceptSessionId: sessionId || null });
+  // Keep / refresh the 5-minute hold until Paystack payment finishes or expires.
+  if (sessionId) {
+    await replaceCheckoutHolds(
+      sessionId,
+      body.items.map((i) => ({
+        productId: i.productId,
+        variantId: i.variantId,
+        size: i.size,
+        color: i.color,
+        quantity: i.quantity,
+      }))
+    );
+  }
   const pricedItems = await applyCatalogPricing(body.items);
   const method = body.shipping?.method;
   const { subtotal, fee, shippingFee, total } = totals(pricedItems, method);
