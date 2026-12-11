@@ -17,7 +17,10 @@ import { makeDocNumber, renderPrintDocument } from "../services/documents.js";
 import { allocateInvoiceNumber } from "../services/orderNumbers.js";
 import { sendOrderStatusEmail } from "../services/mail.js";
 import { ORDER_STATUSES, toOrderView } from "../types/order.js";
-import { decrementStockForPaidOrder } from "../services/inventory.js";
+import {
+  deductStockForOrderOnce,
+  restoreStockForOrderOnce,
+} from "../services/inventory.js";
 
 const router = Router();
 
@@ -233,15 +236,14 @@ router.patch(
       },
     });
 
-    // Paystack: stock drops when marked paid.
-    // Bank transfer: stock already dropped when the order was placed with a receipt.
-    if (
-      status === "paid" &&
-      previous !== "paid" &&
-      previous !== "pending_verification"
-    ) {
-      void decrementStockForPaidOrder(order.items).catch((err) =>
+    // Bank transfer orders already deducted at placement; stockDeducted makes this a no-op.
+    if (status === "paid") {
+      void deductStockForOrderOnce(order.id).catch((err) =>
         console.error("stock decrement failed", err)
+      );
+    } else if (status === "cancelled" || status === "failed") {
+      void restoreStockForOrderOnce(order.id).catch((err) =>
+        console.error("stock restore failed", err)
       );
     }
 

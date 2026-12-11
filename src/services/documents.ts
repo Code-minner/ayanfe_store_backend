@@ -434,34 +434,12 @@ export function formatOrderNumber(sequence: number) {
 }
 
 /** Pure numeric invoice codes only. Ignores old random codes like K7M2. */
-function parseProgressiveOrderNumber(value: string | null | undefined): number | null {
+export function parseProgressiveOrderNumber(value: string | null | undefined): number | null {
   if (!value) return null;
   const trimmed = value.trim();
   if (!/^\d+$/.test(trimmed)) return null;
   const n = Number.parseInt(trimmed, 10);
   return Number.isFinite(n) && n > 0 ? n : null;
-}
-
-/**
- * Next order / invoice number: 0001, 0002, 0003... then 2201, 2202, etc.
- * Continues from the highest existing numeric invoice number.
- */
-export async function nextInvoiceNumber(
-  exists: (code: string) => Promise<boolean>,
-  listNumeric: () => Promise<string[]>
-) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    const numbers = await listNumeric();
-    let max = ORDER_NUMBER_START - 1;
-    for (const value of numbers) {
-      const n = parseProgressiveOrderNumber(value);
-      if (n !== null && n > max) max = n;
-    }
-    const candidate = formatOrderNumber(max + 1);
-    if (!(await exists(candidate))) return candidate;
-  }
-  // Race fallback: still numeric and unlikely to collide.
-  return formatOrderNumber((Date.now() % 9000) + 1000);
 }
 
 /** Prefer a free short code; falls back to a slightly longer code if needed. */

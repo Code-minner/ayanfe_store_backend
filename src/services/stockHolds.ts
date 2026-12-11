@@ -131,23 +131,37 @@ export async function replaceCheckoutHolds(
 ) {
   const sid = sessionId.trim();
   const expiresAt = new Date(Date.now() + holdMinutes * 60 * 1000);
-  await purgeExpiredHolds();
-  await prisma.stockHold.deleteMany({ where: { sessionId: sid } });
 
+  // Merge lines that share a unique key (sessionId+product+variant+size+color);
+  // two rows with the same key would violate the unique index.
+  const merged = new Map<
+    string,
+    { productId: string; variantId: string; size: string; color: string; quantity: number }
+  >();
   for (const line of items) {
     if (!line.productId || line.quantity <= 0) continue;
-    await prisma.stockHold.create({
-      data: {
-        sessionId: sid,
-        productId: line.productId,
-        variantId: line.variantId || "",
-        size: (line.size || "").trim(),
-        color: (line.color || "").trim(),
-        quantity: line.quantity,
-        expiresAt,
-      },
-    });
+    const row = {
+      productId: line.productId,
+      variantId: line.variantId || "",
+      size: (line.size || "").trim(),
+      color: (line.color || "").trim(),
+    };
+    const key = [row.productId, row.variantId, row.size, row.color].join("::");
+    const prev = merged.get(key);
+    if (prev) prev.quantity += line.quantity;
+    else merged.set(key, { ...row, quantity: line.quantity });
   }
+
+  await purgeExpiredHolds();
+  // One transaction so overlapping /hold calls for the same session (page load +
+  // refresh timer + submit) cannot interleave and hit the unique index.
+  await prisma.$transaction([
+    prisma.stockHold.deleteMany({ where: { sessionId: sid } }),
+    prisma.stockHold.createMany({
+      data: [...merged.values()].map((row) => ({ ...row, sessionId: sid, expiresAt })),
+      skipDuplicates: true,
+    }),
+  ]);
 
   return { expiresAt, holdMinutes };
 }

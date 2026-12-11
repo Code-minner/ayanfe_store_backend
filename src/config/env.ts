@@ -6,10 +6,27 @@ function required(name: string, fallback?: string): string {
   return value;
 }
 
+const PLACEHOLDER_JWT_SECRETS = new Set([
+  "dev-only-change-me",
+  "change-me-to-a-long-random-string",
+]);
+
+/** Anyone who knows the secret can forge admin tokens, so production never falls back. */
+function jwtSecret(): string {
+  const value = (process.env.JWT_SECRET ?? "").trim();
+  if (process.env.NODE_ENV !== "production") return value || "dev-only-change-me";
+  if (!value || PLACEHOLDER_JWT_SECRETS.has(value) || value.length < 16) {
+    throw new Error(
+      "JWT_SECRET must be set to a long random string (16+ characters) in production"
+    );
+  }
+  return value;
+}
+
 export const env = {
   port: Number(process.env.PORT ?? 4000),
   databaseUrl: required("DATABASE_URL", "postgresql://localhost:5432/ayanfe_store"),
-  jwtSecret: required("JWT_SECRET", "dev-only-change-me"),
+  jwtSecret: jwtSecret(),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? "7d",
   corsOrigin: (process.env.CORS_ORIGIN ?? "http://localhost:3000,http://localhost:3001")
     .split(",")

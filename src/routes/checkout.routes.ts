@@ -13,7 +13,7 @@ import { sendOrderPlacedEmails } from "../services/mail.js";
 import { toOrderView } from "../types/order.js";
 import {
   assertStockAvailable,
-  decrementStockForPaidOrder,
+  deductStockForOrderOnce,
   getStockIssues,
 } from "../services/inventory.js";
 import {
@@ -309,7 +309,7 @@ router.post(
 
     const view = toOrderView(order);
     // Bank transfer with receipt: treat as purchased and reduce stock now.
-    void decrementStockForPaidOrder(order.items)
+    void deductStockForOrderOnce(order.id)
       .then(async () => {
         if (sessionId) await releaseHolds(sessionId);
       })

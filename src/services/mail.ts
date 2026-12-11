@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { env } from "../config/env.js";
-import { getStoreSettings } from "./settings.js";
+import { getStoreSettingsView } from "./settings.js";
 import { shippingLabel } from "./shippingFees.js";
 import type { OrderItem, OrderView, SettingsView } from "../types/order.js";
 import { colorDisplayName } from "../utils/colorNames.js";
@@ -484,7 +484,7 @@ async function sendMail(opts: { to: string; subject: string; html: string }) {
 }
 
 export async function sendOrderPlacedEmails(order: OrderView) {
-  const settings = await getStoreSettings();
+  const settings = await getStoreSettingsView();
   const store = settings.storeName || env.zeptomailFromName;
   const inv = order.invoiceNumber || order.id;
 
@@ -514,7 +514,7 @@ export async function sendOrderPlacedEmails(order: OrderView) {
 
 export async function sendOrderStatusEmail(order: OrderView, previousStatus: string) {
   if (previousStatus === order.status) return;
-  const settings = await getStoreSettings();
+  const settings = await getStoreSettingsView();
   const store = settings.storeName || env.zeptomailFromName;
   const inv = order.invoiceNumber || order.id;
   const paid = order.status === "paid";
@@ -565,7 +565,7 @@ export async function sendAdminInviteEmail(opts: {
   tempPassword: string;
   invitedBy: string;
 }) {
-  const settings = await getStoreSettings();
+  const settings = await getStoreSettingsView();
   const store = settings.storeName || env.zeptomailFromName;
   const adminUrl = env.adminAppUrl || "http://localhost:3001";
 
@@ -592,7 +592,7 @@ export async function sendOtpEmail(opts: {
   code: string;
   purpose?: "signup" | "reset";
 }) {
-  const settings = await getStoreSettings();
+  const settings = await getStoreSettingsView();
   const store = settings.storeName || env.zeptomailFromName;
   const purposeLabel = opts.purpose === "reset" ? "password reset" : "sign up";
 

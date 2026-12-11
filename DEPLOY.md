@@ -10,12 +10,13 @@ Ship these three apps together:
 
 - Host on Railway, Render, Fly.io, or similar
 - Copy `.env.example` → production env vars
-- Set a strong `JWT_SECRET`
+- Set a strong `JWT_SECRET` (16+ random characters). In production the API refuses to start without one.
 - Point `DATABASE_URL` at Neon (already used in this project)
 - Set `CORS_ORIGIN` to your live shop + admin URLs (comma-separated)
 - Set Cloudinary + ZeptoMail (OTP, orders, payment confirm, admin invite)
 - Set bank details and optional Paystack live keys
 - Set `ADMIN_APP_URL` to the live admin URL (used in invite emails)
+- After schema changes, run `npm run db:push` against the same Neon DB (Render startCommand also runs `prisma db push`)
 - Deploy, then open `GET /api/health`
 
 ## 2. Storefront

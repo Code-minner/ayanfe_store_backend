@@ -126,6 +126,8 @@ model Order {
   shipping          Json?
   invoiceNumber     String?
   waybillNumber     String?
+  /** Set once product stock has been reduced for this order, so it never drops twice. */
+  stockDeducted     Boolean       @default(false)
   createdAt         DateTime      @default(now())
   updatedAt         DateTime      @updatedAt
 
@@ -157,6 +159,13 @@ model EmailOtp {
   createdAt DateTime @default(now())
 
   @@index([email, purpose])
+}
+
+/** Atomic counters (e.g. "invoice"), so concurrent orders never share a number. */
+model Counter {
+  key       String   @id
+  value     Int      @default(0)
+  updatedAt DateTime @updatedAt
 }
 
 /** Soft checkout reservation: last units locked for ~5 minutes while someone pays. */

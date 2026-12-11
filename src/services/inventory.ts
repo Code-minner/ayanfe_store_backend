@@ -354,47 +354,114 @@ export async function assertStockAvailable(
   if (issues[0]) throw new AppError(400, issues[0].message);
 }
 
-/** Decrements pack / color / base stock when an order is placed or paid. */
-export async function decrementStockForPaidOrder(items: unknown) {
+/**
+ * Reduces stock for an order exactly once. The stockDeducted flag is claimed
+ * atomically, so concurrent verify/approve calls cannot double-deduct.
+ */
+export async function deductStockForOrderOnce(orderId: string) {
+  const claimed = await prisma.order.updateMany({
+    where: { id: orderId, stockDeducted: false },
+    data: { stockDeducted: true },
+  });
+  if (claimed.count !== 1) return false;
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { items: true },
+  });
+  try {
+    await adjustStockForItems(order?.items, -1);
+  } catch (err) {
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { stockDeducted: false },
+    });
+    throw err;
+  }
+  return true;
+}
+
+/**
+ * Puts stock back when a deducted order is cancelled or its payment rejected.
+ * Clears stockDeducted, so marking the order paid again deducts again.
+ */
+export async function restoreStockForOrderOnce(orderId: string) {
+  const claimed = await prisma.order.updateMany({
+    where: { id: orderId, stockDeducted: true },
+    data: { stockDeducted: false },
+  });
+  if (claimed.count !== 1) return false;
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { items: true },
+  });
+  try {
+    await adjustStockForItems(order?.items, 1);
+  } catch (err) {
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { stockDeducted: true },
+    });
+    throw err;
+  }
+  return true;
+}
+
+/**
+ * Moves pack / color / base stock down (-1) or back up (+1) for order lines.
+ * All lines commit together, so a failure never leaves stock half-adjusted.
+ */
+async function adjustStockForItems(items: unknown, direction: 1 | -1) {
   const orderLines = toOrderLines(items);
+  if (!orderLines.length) return;
+  const productIds = [...new Set(orderLines.map((l) => l.productId!))].sort();
 
-  for (const line of orderLines) {
-    const product = await prisma.product.findUnique({ where: { id: line.productId! } });
-    if (!product) continue;
-
-    const variants = parseVariants(product.variants);
-    const matchedPack =
-      variants.length > 0
-        ? findMatchingVariant(variants, line.variantId, line.size)
-        : undefined;
-    if (matchedPack) {
-      const nextVariants = variants.map((v) => {
-        if (v.id !== matchedPack.id) return v;
-        if (v.colors?.length) {
-          const key = normalizeColor(line.color);
-          const colors = v.colors.map((c) =>
-            key && normalizeColor(c.color) === key
-              ? { ...c, stock: Math.max(0, c.stock - line.quantity) }
-              : c
-          );
-          const stock = colors.reduce((sum, c) => sum + c.stock, 0);
-          return { ...v, colors, stock };
-        }
-        return { ...v, stock: Math.max(0, v.stock - line.quantity) };
-      });
-      const stockSum = nextVariants.reduce((sum, v) => sum + v.stock, 0);
-      await prisma.product.update({
-        where: { id: product.id },
-        data: {
-          variants: nextVariants as Prisma.InputJsonValue,
-          stock: stockSum,
-        },
-      });
-    } else {
-      await prisma.product.update({
-        where: { id: product.id },
-        data: { stock: Math.max(0, product.stock - line.quantity) },
-      });
+  await prisma.$transaction(async (tx) => {
+    // Lock rows in a fixed order so concurrent orders cannot overwrite each
+    // other's stock or deadlock.
+    for (const id of productIds) {
+      await tx.$queryRaw`SELECT id FROM "Product" WHERE id = ${id} FOR UPDATE`;
     }
+    for (const line of orderLines) {
+      await adjustLine(tx, line, direction * line.quantity);
+    }
+  });
+}
+
+async function adjustLine(tx: Prisma.TransactionClient, line: OrderLineInput, delta: number) {
+  const product = await tx.product.findUnique({ where: { id: line.productId! } });
+  if (!product) return;
+  const apply = (stock: number) => Math.max(0, stock + delta);
+
+  const variants = parseVariants(product.variants);
+  const matchedPack =
+    variants.length > 0
+      ? findMatchingVariant(variants, line.variantId, line.size)
+      : undefined;
+  if (matchedPack) {
+    const nextVariants = variants.map((v) => {
+      if (v.id !== matchedPack.id) return v;
+      if (v.colors?.length) {
+        const key = normalizeColor(line.color);
+        const colors = v.colors.map((c) =>
+          key && normalizeColor(c.color) === key ? { ...c, stock: apply(c.stock) } : c
+        );
+        const stock = colors.reduce((sum, c) => sum + c.stock, 0);
+        return { ...v, colors, stock };
+      }
+      return { ...v, stock: apply(v.stock) };
+    });
+    const stockSum = nextVariants.reduce((sum, v) => sum + v.stock, 0);
+    await tx.product.update({
+      where: { id: product.id },
+      data: {
+        variants: nextVariants as Prisma.InputJsonValue,
+        stock: stockSum,
+      },
+    });
+  } else {
+    await tx.product.update({
+      where: { id: product.id },
+      data: { stock: apply(product.stock) },
+    });
   }
 }

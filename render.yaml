@@ -4,10 +4,13 @@ services:
     runtime: node
     plan: free
     buildCommand: npm install
-    startCommand: npm start
+    # Keep Neon in sync (this project uses db push, not migrate).
+    startCommand: npx prisma db push && npm start
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
       - key: NODE_VERSION
         value: "22.14.0"
+      - key: JWT_SECRET
+        sync: false

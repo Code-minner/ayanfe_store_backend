@@ -8,7 +8,7 @@ import { optionalAuth } from "../middleware/auth.js";
 import { sendOrderStatusEmail } from "../services/mail.js";
 import { allocateInvoiceNumber } from "../services/orderNumbers.js";
 import { toOrderView } from "../types/order.js";
-import { decrementStockForPaidOrder } from "../services/inventory.js";
+import { deductStockForOrderOnce } from "../services/inventory.js";
 
 const router = Router();
 
@@ -111,19 +111,27 @@ router.get(
 
     const previous = order.status;
     const paidNow = data.data.status === "success";
-    order = await prisma.order.update({
-      where: { id: order.id },
-      data: paidNow
-        ? {
-            status: "paid",
-            paystackReference: data.data.reference,
-            invoiceNumber: order.invoiceNumber ?? (await allocateInvoiceNumber()),
-          }
-        : { status: "failed" },
-    });
-
+    // Only Paystack "failed" is final; abandoned/ongoing refs and stale refs
+    // must never downgrade an order that is already paid or further along.
+    const failedNow = data.data.status === "failed" && previous === "pending";
     if (paidNow && previous !== "paid") {
-      void decrementStockForPaidOrder(order.items).catch((err) =>
+      order = await prisma.order.update({
+        where: { id: order.id },
+        data: {
+          status: "paid",
+          paystackReference: data.data.reference,
+          invoiceNumber: order.invoiceNumber ?? (await allocateInvoiceNumber()),
+        },
+      });
+    } else if (failedNow) {
+      order = await prisma.order.update({
+        where: { id: order.id },
+        data: { status: "failed" },
+      });
+    }
+
+    if (paidNow) {
+      void deductStockForOrderOnce(order.id).catch((err) =>
         console.error("stock decrement failed", err)
       );
     }
